@@ -120,7 +120,7 @@ impl Policy {
                 && self
                     .limits
                     .keys()
-                    .any(|language| Rule::CognitiveComplexity.supports(*language)))
+                    .any(|language| self.limit(*language, Rule::CognitiveComplexity).is_some()))
             || (self.active(Rule::SourceDuplication) && self.duplication_minimum.is_some())
             || (self.active(Rule::FinallyExit) && self.finally_exit)
             || (self.active(Rule::EmptyHandler) && self.empty_handler)
@@ -144,6 +144,11 @@ impl Policy {
         match rule {
             Rule::CallableLines => self.callable_line_limits.get(&language).copied(),
             Rule::CyclomaticComplexity => self.limits.get(&language).copied(),
+            Rule::CognitiveComplexity
+                if language == Language::Python && self.limits.contains_key(&language) =>
+            {
+                self.cognitive_limits.get(&language).copied()
+            }
             Rule::CognitiveComplexity
                 if rule.supports(language) && self.limits.contains_key(&language) =>
             {
