@@ -183,6 +183,7 @@ fn scan_file(
     let active_for_language = [
         Rule::CyclomaticComplexity,
         Rule::CognitiveComplexity,
+        Rule::CallableLines,
         Rule::SourceDuplication,
         Rule::FinallyExit,
         Rule::EmptyHandler,
@@ -231,6 +232,7 @@ fn scan_file(
             cyclomatic_enabled: policy.active_for(language, Rule::CyclomaticComplexity),
             cognitive_enabled: policy.active_for(language, Rule::CognitiveComplexity),
             finally_enabled: policy.active_for(language, Rule::FinallyExit),
+            callable_lines_enabled: policy.active_for(language, Rule::CallableLines),
             empty_handler_enabled: policy.active_for(language, Rule::EmptyHandler),
         },
     )

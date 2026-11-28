@@ -26,6 +26,7 @@ pub struct AnalysisOptions {
     pub cognitive_enabled: bool,
     pub finally_enabled: bool,
     pub empty_handler_enabled: bool,
+    pub callable_lines_enabled: bool,
 }
 
 pub fn analyze(
@@ -34,13 +35,6 @@ pub fn analyze(
     source: &str,
     options: AnalysisOptions,
 ) -> Result<Analysis, Diagnostic> {
-    let AnalysisOptions {
-        duplication_budget,
-        cyclomatic_enabled,
-        cognitive_enabled,
-        finally_enabled,
-        empty_handler_enabled,
-    } = options;
     let parser_error =
         |message: &str| Diagnostic::new(ErrorKind::ParseError, Some(path.to_owned()), message);
     let mut parser = Parser::new();
@@ -52,9 +46,11 @@ pub fn analyze(
         .ok_or_else(|| parser_error("Tree-sitter returned no syntax tree"))?;
 
     let mut result = Analysis::default();
-    let mut duplicate_source = duplication_budget.map(|_| duplication::Source::new(path));
+    let mut duplicate_source = options
+        .duplication_budget
+        .map(|_| duplication::Source::new(path));
     let mut scope = Vec::<Scope>::new();
-    let cognitive = cognitive_enabled && Rule::CognitiveComplexity.supports(language);
+    let cognitive = options.cognitive_enabled && Rule::CognitiveComplexity.supports(language);
     let mut active = Vec::<Frame>::new();
     let mut entries = Vec::new();
     let mut ancestors = Vec::new();
@@ -77,7 +73,6 @@ pub fn analyze(
         let new_scope = callable.or_else(|| language.container(node, source));
         let entered_scope = new_scope.is_some();
         if let Some(new_scope) = new_scope {
-            let name = new_scope.name.clone();
             scope.push(new_scope);
             let identity = Identity {
                 path: path.to_owned(),
@@ -89,14 +84,14 @@ pub fn analyze(
                 active.push(register_callable(
                     &mut result.callables,
                     &identity,
-                    &name,
                     node,
-                    cyclomatic_enabled,
+                    &options,
                     cognitive,
+                    source,
                 ));
             }
         }
-        if finally_enabled {
+        if options.finally_enabled {
             collect_finally(
                 &mut result.finally_exits,
                 path,
@@ -114,11 +109,11 @@ pub fn analyze(
             node,
             source,
             &scope,
-            empty_handler_enabled,
+            options.empty_handler_enabled,
         );
         let mut nested = false;
         if let Some(frame) = active.last_mut() {
-            if cyclomatic_enabled {
+            if options.cyclomatic_enabled {
                 result.callables[frame.cyclomatic_index].score +=
                     u64::from(decision_points(language, node));
             }
@@ -136,7 +131,7 @@ pub fn analyze(
 
         if let Some(collector) = duplicate_source.as_mut() {
             collector.enter(node, source, language, &scope);
-            let (tokens, bytes) = duplication_budget.expect("collector has a budget");
+            let (tokens, bytes) = options.duplication_budget.expect("collector has a budget");
             if collector.tokens > tokens || collector.bytes > bytes {
                 result.diagnostics.push(duplication::resource_limit());
                 duplicate_source = None;
@@ -205,32 +200,40 @@ fn decision_points(language: Language, node: Node<'_>) -> u32 {
 fn register_callable(
     callables: &mut Vec<Callable>,
     identity: &Identity,
-    name: &str,
     node: Node<'_>,
-    cyclomatic: bool,
+    options: &AnalysisOptions,
     cognitive: bool,
+    source: &str,
 ) -> Frame {
     let base = callables.len();
-    for rule in [Rule::CyclomaticComplexity, Rule::CognitiveComplexity]
-        .into_iter()
-        .filter(|rule| match rule {
-            Rule::CyclomaticComplexity => cyclomatic,
-            Rule::CognitiveComplexity => cognitive,
-            Rule::SourceDuplication | Rule::FinallyExit | Rule::EmptyHandler => false,
-        })
-    {
+    for rule in [
+        Rule::CyclomaticComplexity,
+        Rule::CognitiveComplexity,
+        Rule::CallableLines,
+    ]
+    .into_iter()
+    .filter(|rule| match rule {
+        Rule::CyclomaticComplexity => options.cyclomatic_enabled,
+        Rule::CognitiveComplexity => cognitive,
+        Rule::CallableLines => options.callable_lines_enabled,
+        Rule::SourceDuplication | Rule::FinallyExit | Rule::EmptyHandler => false,
+    }) {
         callables.push(Callable {
             rule,
             identity: identity.clone(),
-            name: name.to_owned(),
+            name: identity.scope.last().expect("callable scope").name.clone(),
             range: node.range().into(),
-            score: u64::from(rule == Rule::CyclomaticComplexity),
+            score: if rule == Rule::CallableLines {
+                callable_lines(node, identity.language, source)
+            } else {
+                u64::from(rule == Rule::CyclomaticComplexity)
+            },
             contributions: Vec::new(),
         });
     }
     Frame {
-        cyclomatic_index: base + usize::from(!cyclomatic),
-        cognitive_index: cognitive.then_some(base + usize::from(cyclomatic)),
+        cyclomatic_index: base + usize::from(!options.cyclomatic_enabled),
+        cognitive_index: cognitive.then_some(base + usize::from(options.cyclomatic_enabled)),
         depth: 0,
     }
 }
@@ -254,6 +257,48 @@ fn collect_finally(
             message: "Control flow leaving finally can suppress an exception or override an earlier return.",
         });
     }
+}
+
+// Only tokens in the body belong to this callable; nested callables own their bodies.
+fn callable_lines(node: Node<'_>, language: Language, source: &str) -> u64 {
+    let Some(body) = node.child_by_field_name("body") else {
+        return 0;
+    };
+    let mut rows = std::collections::BTreeSet::new();
+    let mut stack = vec![body];
+    while let Some(current) = stack.pop() {
+        if starts_nested_callable(current, language, source) {
+            skip_callable_attributes(&mut stack, current, language);
+            continue;
+        }
+        if matches!(current.kind(), "comment" | "line_comment" | "block_comment") {
+            continue;
+        }
+        if current.child_count() == 0 {
+            if matches!(current.kind(), "{" | "}") {
+                continue;
+            }
+            let text = &source[current.byte_range()];
+            for (offset, line) in text.split('\n').enumerate() {
+                if !line.trim().is_empty() {
+                    rows.insert(current.start_position().row + offset);
+                }
+            }
+        } else {
+            let mut cursor = current.walk();
+            stack.extend(current.children(&mut cursor));
+        }
+    }
+    rows.len() as u64
+}
+
+fn starts_nested_callable(node: Node<'_>, language: Language, source: &str) -> bool {
+    let declaration = if language == Language::Python && node.kind() == "decorated_definition" {
+        node.child_by_field_name("definition").unwrap_or(node)
+    } else {
+        node
+    };
+    language.callable(declaration, source).is_some()
 }
 
 fn collect_empty_handler(
@@ -284,5 +329,27 @@ fn collect_empty_handler(
             body_shape,
             message: "This handler silently discards an exception.",
         });
+    }
+}
+
+// Detached attributes precede the callable as siblings, visited in reverse order.
+fn skip_callable_attributes<'tree>(
+    pending: &mut Vec<Node<'tree>>,
+    node: Node<'tree>,
+    language: Language,
+) {
+    let attribute = match (language, node.kind()) {
+        (Language::Rust, "function_item") => "attribute_item",
+        (Language::Typescript | Language::Tsx, "method_definition") => "decorator",
+        _ => return,
+    };
+    let mut previous = node.prev_sibling();
+    while let Some(sibling) = previous {
+        if pending.last() != Some(&sibling) || !(sibling.is_extra() || sibling.kind() == attribute)
+        {
+            break;
+        }
+        pending.pop();
+        previous = sibling.prev_sibling();
     }
 }
