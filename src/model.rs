@@ -16,6 +16,15 @@ pub enum Rule {
 }
 
 impl Rule {
+    pub const ALL: [Self; 6] = [
+        Self::CyclomaticComplexity,
+        Self::CognitiveComplexity,
+        Self::CallableLines,
+        Self::SourceDuplication,
+        Self::FinallyExit,
+        Self::EmptyHandler,
+    ];
+
     pub fn supports(self, language: Language) -> bool {
         match self {
             Self::CyclomaticComplexity | Self::CallableLines => true,
