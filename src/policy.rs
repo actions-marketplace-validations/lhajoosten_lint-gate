@@ -6,13 +6,32 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 pub const CONFIG_FILE: &str = ".lint-action.json";
 pub const BASELINE_FILE: &str = ".lint-action-baseline.json";
+const BASELINE_NAME: &str = "baseline.json";
+pub const NESTED_CONFIG: &str = ".lint-gate/policy.json";
+pub const NESTED_BASELINE: &str = ".lint-gate/baseline.json";
 pub const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_LIMIT: u32 = 12;
 const MAX_BASELINE_BYTES: u64 = 16 * 1024 * 1024;
+
+pub fn default_config_path(root: &Path) -> PathBuf {
+    let nested = root.join(NESTED_CONFIG);
+    match fs::symlink_metadata(&nested) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => root.join(CONFIG_FILE),
+        _ => nested,
+    }
+}
+
+pub fn baseline_path(config: &Path) -> PathBuf {
+    if config.ends_with(NESTED_CONFIG) {
+        config.with_file_name(BASELINE_NAME)
+    } else {
+        config.with_file_name(BASELINE_FILE)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -34,6 +53,8 @@ pub enum Severity {
 #[serde(deny_unknown_fields)]
 struct Config {
     mode: Mode,
+    #[serde(default)]
+    allow_empty: bool,
     #[serde(default)]
     severities: BTreeMap<Rule, Severity>,
     #[serde(default = "default_limits")]
@@ -67,6 +88,7 @@ fn default_min_tokens() -> u32 {
 
 pub struct Policy {
     pub mode: Mode,
+    pub allow_empty: bool,
     severities: BTreeMap<Rule, Severity>,
     pub duplication_minimum: Option<u32>,
     pub finally_exit: bool,
@@ -86,6 +108,7 @@ impl Policy {
         validate_config(&config, duplication_minimum).map_err(invalid)?;
         Ok(Self {
             mode: config.mode,
+            allow_empty: config.allow_empty,
             severities: config.severities,
             duplication_minimum,
             finally_exit: config.finally_exit,
