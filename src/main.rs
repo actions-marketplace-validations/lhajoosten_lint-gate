@@ -40,6 +40,22 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Args)]
+struct CoverageInput {
+    #[arg(long, default_value = ".")]
+    root: PathBuf,
+    #[arg(long)]
+    base: String,
+    #[arg(long)]
+    candidate: String,
+    #[arg(long)]
+    evidence_revision: String,
+    #[arg(long)]
+    lcov: PathBuf,
+    #[arg(long, default_value = "")]
+    source_prefix: String,
+}
+
 #[derive(Subcommand)]
 enum Command {
     #[command(flatten)]
@@ -49,22 +65,23 @@ enum Command {
     Contract(contracts::Command),
 
     /// Measure changed-line coverage using a consumer-produced LCOV tracefile.
-    Coverage {
-        #[arg(long, default_value = ".")]
-        root: PathBuf,
+    Coverage(CoverageInput),
+    /// Gate source quality and changed-line coverage on the same pair of commits.
+    Gate {
+        #[command(flatten)]
+        input: CoverageInput,
+        /// Emit Actions annotations, summary and job outputs for a pull request.
         #[arg(long)]
-        base: String,
-        #[arg(long)]
-        candidate: String,
-        #[arg(long)]
-        evidence_revision: String,
-        #[arg(long)]
-        lcov: PathBuf,
-        #[arg(long, default_value = "")]
-        source_prefix: String,
+        github: bool,
+        /// Maintain the same-repository PR comment using GITHUB_TOKEN.
+        #[arg(long, requires = "github")]
+        comment: bool,
     },
     /// Scan source and write a report to stdout.
     Scan {
+        /// Include cyclomatic decision totals grouped by construct.
+        #[arg(long)]
+        explain: bool,
         /// Output format (JSON is the default).
         #[arg(long, value_enum, default_value_t = OutputFormat::Json)]
         format: OutputFormat,
@@ -74,19 +91,7 @@ enum Command {
         paths: Vec<PathBuf>,
     },
     /// Compare full source trees under one trusted policy and return the candidate gate status.
-    Compare {
-        #[command(flatten)]
-        settings: Settings,
-        /// Base source root and default location of the trusted policy.
-        #[arg(long)]
-        base_root: Option<PathBuf>,
-        /// Optional base revision label for the materialized tree.
-        #[arg(long)]
-        base_revision: Option<String>,
-        /// Optional candidate revision label for the materialized tree.
-        #[arg(long)]
-        candidate_revision: Option<String>,
-    },
+    Compare(CompareArgs),
     /// Compare trusted and proposed policy effects on the same candidate source.
     PolicyPreview {
         /// Candidate source root.
@@ -274,6 +279,8 @@ struct Report {
     diagnostics: Vec<Diagnostic>,
     #[serde(skip_serializing_if = "Option::is_none")]
     comparison: Option<comparison::Comparison>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gate: Option<github::gate::Verdict>,
 }
 
 impl Report {
@@ -287,6 +294,7 @@ impl Report {
             findings: Vec::new(),
             diagnostics: Vec::new(),
             comparison: None,
+            gate: None,
         }
     }
 
@@ -301,6 +309,9 @@ impl Report {
     }
 
     fn status(&self) -> u8 {
+        if let Some(gate) = &self.gate {
+            return gate.code;
+        }
         if !self.diagnostics.is_empty() {
             2
         } else if self
@@ -336,6 +347,7 @@ fn scan(
     paths: &[PathBuf],
     report: &mut Report,
     validate_only: bool,
+    explain: bool,
 ) -> Result<(), Diagnostic> {
     let policy = settings.input.policy()?;
     report.set_policy(&policy);
@@ -343,7 +355,15 @@ fn scan(
     if validate_only {
         return Ok(());
     }
-    let mut scanned = scan::scan(&settings.input.root, paths, &policy, false);
+    let mut scanned = scan::scan(
+        &settings.input.root,
+        paths,
+        &policy,
+        scan::Capture {
+            explain,
+            ..Default::default()
+        },
+    );
     let scored = ScoredTree::new(&mut scanned, &policy, report);
     scored.add_findings(&policy, &baseline, report);
     architecture::append(&settings.input.root, &policy, report);
@@ -480,7 +500,9 @@ fn duplication_status(
 
 fn compare(
     mut settings: Settings,
+    explain: bool,
     base_root: Option<&Path>,
+    architecture_root: Option<&Path>,
     comparison: &mut comparison::Comparison,
     report: &mut Report,
 ) -> Result<(), Diagnostic> {
@@ -498,13 +520,21 @@ fn compare(
     report.set_policy(&policy);
     comparison.set_policy(&policy);
     let baseline = settings.baseline(policy.mode)?;
-    let mut scanned = scan::scan(&settings.input.root, &[], &policy, false);
+    let mut scanned = scan::scan(
+        &settings.input.root,
+        &[],
+        &policy,
+        scan::Capture {
+            explain,
+            ..Default::default()
+        },
+    );
     let candidate = ScoredTree::new(&mut scanned, &policy, report);
     if !report.diagnostics.is_empty() {
         comparison.unavailable("candidate_analysis_failed");
     } else if let Some(root) = base_root {
         let mut base_report = Report::new();
-        let mut scanned = scan::scan(root, &[], &policy, false);
+        let mut scanned = scan::scan(root, &[], &policy, Default::default());
         let base = ScoredTree::new(&mut scanned, &policy, &mut base_report);
         if base_report.diagnostics.is_empty() {
             comparison.compare(&base, &candidate, &policy, &baseline);
@@ -516,12 +546,18 @@ fn compare(
         comparison.unavailable("base_root_unavailable");
     }
     candidate.add_findings(&policy, &baseline, report);
-    architecture::append(&settings.input.root, &policy, report);
+    architecture::append(
+        architecture_root.unwrap_or(&settings.input.root),
+        &policy,
+        report,
+    );
     if policy.architecture.is_some() {
         comparison.status = "unavailable";
         comparison.unchanged = None;
         comparison.changes.clear();
         comparison.unavailable("architecture_comparison_unavailable");
+    } else if explain {
+        comparison.suggest_reductions(report);
     }
     Ok(())
 }
@@ -533,7 +569,7 @@ fn generate(
 ) -> Result<Option<Vec<u8>>, Diagnostic> {
     let policy = input.policy()?;
     report.set_policy(&policy);
-    let scan = scan::scan(&input.root, paths, &policy, false);
+    let scan = scan::scan(&input.root, paths, &policy, Default::default());
     report.files_scanned = scan.files_scanned;
     report.files_skipped = scan.files_skipped;
     let Analysis {
@@ -600,37 +636,28 @@ fn run(command: Command) -> io::Result<u8> {
     match command {
         Command::Github(command) => Ok(run_github(command)),
         Command::Contract(command) => contracts::run(command),
-        Command::Coverage {
-            root,
-            base,
-            candidate,
-            evidence_revision,
-            lcov,
-            source_prefix,
-        } => coverage::run(
-            &root,
-            &base,
-            &candidate,
-            &evidence_revision,
-            &lcov,
-            &source_prefix,
+        Command::Coverage(input) => coverage::run(
+            &input.root,
+            &input.base,
+            &input.candidate,
+            &input.evidence_revision,
+            &input.lcov,
+            &input.source_prefix,
         ),
+        Command::Gate {
+            input,
+            github,
+            comment,
+        } => Ok(github::evidence::action(|| {
+            github::gate::run(input, github, comment)
+        })),
         Command::Scan {
+            explain,
             settings,
             paths,
             format,
-        } => scan_output(&settings, &paths, format, false),
-        Command::Compare {
-            settings,
-            base_root,
-            base_revision,
-            candidate_revision,
-        } => comparison_output(
-            settings,
-            base_root.as_deref(),
-            base_revision,
-            candidate_revision,
-        ),
+        } => scan_output(&settings, &paths, format, false, explain),
+        Command::Compare(args) => comparison_output(args),
         Command::PolicyPreview {
             root,
             base_config,
@@ -644,7 +671,9 @@ fn run(command: Command) -> io::Result<u8> {
             &proposed_config,
             &proposed_baseline,
         ),
-        Command::Validate { settings } => scan_output(&settings, &[], OutputFormat::Json, true),
+        Command::Validate { settings } => {
+            scan_output(&settings, &[], OutputFormat::Json, true, false)
+        }
         Command::Baseline { input, paths } => baseline_output(input, paths),
         Command::BaselineReview { settings } => review_output(settings),
     }
@@ -655,23 +684,51 @@ fn scan_output(
     paths: &[PathBuf],
     format: OutputFormat,
     validate: bool,
+    explain: bool,
 ) -> io::Result<u8> {
     let mut report = Report::new();
-    if let Err(diagnostic) = scan(settings, paths, &mut report, validate) {
+    if let Err(diagnostic) = scan(settings, paths, &mut report, validate, explain) {
         report.diagnostics.push(diagnostic);
     }
     report_output(&report, format)
 }
 
-fn comparison_output(
+#[derive(Args)]
+struct CompareArgs {
+    /// Include cyclomatic decision totals and suggested baseline reductions.
+    #[arg(long)]
+    explain: bool,
+    #[command(flatten)]
     settings: Settings,
-    base_root: Option<&Path>,
+    /// Base source root and default location of the trusted policy.
+    #[arg(long)]
+    base_root: Option<PathBuf>,
+    /// Optional base revision label for the materialized tree.
+    #[arg(long)]
     base_revision: Option<String>,
+    /// Optional candidate revision label for the materialized tree.
+    #[arg(long)]
     candidate_revision: Option<String>,
-) -> io::Result<u8> {
+}
+
+fn comparison_output(args: CompareArgs) -> io::Result<u8> {
+    let CompareArgs {
+        settings,
+        explain,
+        base_root,
+        base_revision,
+        candidate_revision,
+    } = args;
     let mut report = Report::new();
     let mut comparison = comparison::Comparison::new(base_revision, candidate_revision);
-    if let Err(diagnostic) = compare(settings, base_root, &mut comparison, &mut report) {
+    if let Err(diagnostic) = compare(
+        settings,
+        explain,
+        base_root.as_deref(),
+        None,
+        &mut comparison,
+        &mut report,
+    ) {
         comparison.unavailable("candidate_analysis_failed");
         report.diagnostics.push(diagnostic);
     }

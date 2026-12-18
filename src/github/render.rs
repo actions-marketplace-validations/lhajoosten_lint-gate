@@ -113,23 +113,45 @@ fn complexity_message(callable: &Callable, severity: &str, limit: &str, status: 
         "{} has {severity} {rule} {} (limit {limit}, {status})",
         callable.name, callable.score
     );
-    let mut contributions: Vec<_> = callable.contributions.iter().collect();
-    contributions.sort_by_key(|part| std::cmp::Reverse(part.points));
-    if !contributions.is_empty() {
-        let details = contributions
-            .iter()
-            .take(3)
-            .map(|part| {
-                format!(
-                    "+{} {} at line {}",
-                    part.points, part.construct, part.range.start.line
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        write!(text, ". Largest contributions: {details}").unwrap();
-    }
+    let parts = callable
+        .contributions
+        .iter()
+        .map(|c| (c.construct, c.points, c.nesting, c.range.start.line));
+    text.push_str(&explanation(&label(callable.rule), parts));
     text
+}
+
+pub(super) fn explanation<'a>(
+    rule: &str,
+    parts: impl Iterator<Item = (&'a str, u32, u32, usize)>,
+) -> String {
+    let mut parts: Vec<_> = parts.collect();
+    parts.sort_by_key(|(_, points, _, line)| (std::cmp::Reverse(*points), *line));
+    let Some(&(top, _, depth, _)) = parts.first() else {
+        return String::new();
+    };
+    let tip = match (rule, top, depth) {
+        ("cognitive-complexity", _, 1..) => "Try a guard clause to flatten nested control flow",
+        (_, "short circuit" | "&&" | "||" | "??" | "and" | "or", _) => {
+            "Extract a compound condition into a named predicate"
+        }
+        (_, "loop" | "while" | "for", _) => "Extract the loop body into a helper",
+        (_, "optional access" | "default value", _) => "Normalize optional inputs at the boundary",
+        _ => "Extract a branch into a focused helper",
+    };
+    let details = parts
+        .iter()
+        .take(3)
+        .map(|(name, points, nesting, line)| {
+            let mut detail = format!("+{points} {name} at line {line}");
+            if *nesting > 0 {
+                write!(detail, " (nesting adds {nesting})").unwrap();
+            }
+            detail
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(". Largest contributions: {details}. {tip}")
 }
 
 fn architecture_message<'a>(
@@ -366,6 +388,7 @@ fn comparison_summary(
         return summary;
     };
 
+    baseline_note(&mut summary, comparison.baseline_advice.as_ref());
     writeln!(summary, "Unchanged findings: **{unchanged}**").unwrap();
     let url = optional("GITHUB_SERVER_URL")
         .zip(optional("GITHUB_REPOSITORY"))
@@ -467,8 +490,9 @@ pub fn report(report: &Report, code: u8, relative: &Path, base_error: Option<&st
     }
     let outcome = ["passed", "violations", "analysis failed"][usize::from(code)];
     let mode = report.mode.map_or_else(|| "unavailable".to_owned(), label);
+    let heading = report.gate.as_ref().map_or(CHECK, |_| "Source checks");
     let mut summary = format!(
-        "## {CHECK}\n\nOutcome: **{outcome}** · Mode: **{mode}**\nFiles scanned: {} · Files skipped: {}\nAnalysis errors: {} · Reported: {reported} · Baselined: {baselined} · Blocking: {blocking}\nWarning severity: {warning} · Error severity: {error}\n",
+        "## {heading}\n\nOutcome: **{outcome}** · Mode: **{mode}**\nFiles scanned: {} · Files skipped: {}\nAnalysis errors: {} · Reported: {reported} · Baselined: {baselined} · Blocking: {blocking}\nWarning severity: {warning} · Error severity: {error}\n",
         report.files_scanned,
         report.files_skipped,
         report.diagnostics.len()
@@ -501,6 +525,38 @@ pub fn report(report: &Report, code: u8, relative: &Path, base_error: Option<&st
     append("GITHUB_STEP_SUMMARY", &summary)
 }
 
+pub(super) const UNAVAILABLE: &str = "Finding comparison unavailable.";
+
+pub(super) fn baseline_note(body: &mut String, advice: Option<&crate::comparison::BaselineAdvice>) {
+    let Some(advice) = advice else { return };
+    let (remove, lower) = (advice.remove, advice.lower);
+    let note = match (remove, lower) {
+        (0, 0) => return,
+        (0, 1) => "Lower 1 accepted score".to_owned(),
+        (0, _) => format!("Lower {lower} accepted scores"),
+        (1, 0) => "Remove 1 baseline exception".to_owned(),
+        (_, 0) => format!("Remove {remove} baseline exceptions"),
+        _ => format!("Remove {remove} and lower {lower} baseline entries"),
+    };
+    write!(body, "\n\n**Baseline suggestion** · {note}. Review the patch with \x60lint-gate baseline-review --root .\x60 using the trusted policy and baseline.\n").unwrap();
+}
+
+pub(super) fn counts(unchanged: usize, changes: impl Iterator<Item = Category>) -> String {
+    let [mut new, mut worsened, mut improved, mut fixed, mut removed] = [0usize; 5];
+    for change in changes {
+        match change {
+            Category::New => new += 1,
+            Category::Worsened => worsened += 1,
+            Category::Improved => improved += 1,
+            Category::Fixed => fixed += 1,
+            Category::Removed => removed += 1,
+        }
+    }
+    format!(
+        "**Compared with base** · {new} introduced · {worsened} worsened · {improved} improved · {fixed} fixed · {removed} removed · {unchanged} unchanged"
+    )
+}
+
 pub(super) fn comment(report: &Report, details: &str) -> String {
     let outcome = ["Passed", "Blocked", "Analysis failed"][usize::from(report.status())];
     let [blocking, reported, baselined] = STATUSES.map(|status| {
@@ -514,6 +570,23 @@ pub(super) fn comment(report: &Report, details: &str) -> String {
         "## Lint Gate · {outcome}\n\n{blocking} blocking · {reported} reported · {baselined} baselined · {} files scanned\n",
         report.files_scanned
     );
+    if let Some(gate) = &report.gate {
+        let coverage = &gate.coverage;
+        write!(
+            body,
+            "\nSource **{}** · Changed-line coverage **{}** ({} of {} covered)\n",
+            gate.source, coverage.status, coverage.covered, coverage.total
+        )
+        .unwrap();
+    }
+    if let Some(comparison) = &report.comparison {
+        let line = comparison
+            .unchanged
+            .map(|n| counts(n, comparison.changes.iter().map(|c| c.category)));
+        write!(body, "\n{}", line.as_deref().unwrap_or(UNAVAILABLE)).unwrap();
+        baseline_note(&mut body, comparison.baseline_advice.as_ref());
+        body.push('\n');
+    }
     let items = [Status::Blocking, Status::Reported]
         .into_iter()
         .flat_map(|status| {

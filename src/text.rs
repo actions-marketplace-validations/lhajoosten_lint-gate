@@ -21,6 +21,8 @@ fn rule(rule: Rule) -> &'static str {
         Rule::CyclomaticComplexity => "cyclomatic-complexity",
         Rule::CognitiveComplexity => "cognitive-complexity",
         Rule::CallableLines => "callable-lines",
+        Rule::NestingDepth => "nesting-depth",
+        Rule::ParameterCount => "parameter-count",
         Rule::SourceDuplication => "source-duplication",
         Rule::FinallyExit => "finally-exit",
         Rule::EmptyHandler => "empty-handler",
@@ -141,7 +143,7 @@ fn write_complexity(mut out: impl Write, item: &Callable, limit: u32) -> io::Res
         limit,
         safe(&item.name)
     )?;
-    if item.rule == Rule::CognitiveComplexity {
+    if !item.contributions.is_empty() {
         let mut parts: Vec<_> = item.contributions.iter().collect();
         parts.sort_by_key(|part| {
             (
