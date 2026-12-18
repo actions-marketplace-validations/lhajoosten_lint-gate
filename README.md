@@ -2,7 +2,34 @@
 
 <img width="2172" height="724" alt="image" src="https://github.com/user-attachments/assets/ce155939-1d71-4150-8afa-b5ba263b1e34" />
 
-A Tree-sitter CLI and composite GitHub Action for cyclomatic complexity in Rust, TypeScript, TSX, and Python, opt-in callable body line limits in those languages, cognitive complexity in TypeScript, TSX, and opt-in Python, and opt-in source duplication in TypeScript and TSX. The CLI and Action use the same parser, scoring contract, and policy.
+A containerized Tree-sitter CLI and GitHub bot for cyclomatic complexity in Rust, TypeScript, TSX, and Python, opt-in callable body line limits in those languages, cognitive complexity in TypeScript, TSX, and opt-in Python, and opt-in source duplication in TypeScript and TSX. The CLI and Action use the same parser, scoring contract, and policy.
+
+## Add Lint Gate to pull requests
+
+Copy the two files from [the consumer template](examples/consumer) into the same paths in your repository. Keep your existing policy and baseline if you already use Lint Gate.
+
+1. [`.github/workflows/lint-gate.yml`](examples/consumer/.github/workflows/lint-gate.yml) calls the shared workflow at a full release SHA. It verifies and runs the matching signed image. No image digest, App installation or repository secret is required.
+2. [`.lint-gate/policy.json`](examples/consumer/.lint-gate/policy.json) starts in `report-only` mode. Review the findings before switching to `strict` or [adopting a baseline](#adopt-the-gate).
+
+If the base branch has no policy, the installation PR validates the proposed policy. Subsequent PRs scan the merge checkout with the policy and baseline from the base branch. Require the observed `lint / scan` check if it should block merges.
+
+The template requests `pull-requests: write` to maintain one summary from `github-actions[bot]` on same-repository PRs. For read-only scans, remove that permission and the `with` block. Fork scans receive no token inside the container. A failed comment leaves the scan result intact.
+
+To update or roll back, change the SHA after `@` and its version comment together in a PR. Choose a [published release](https://github.com/lhajoosten/lint-gate/releases) that includes the workflow and has a [verified container](docs/marketplace-release.md#container-publication). The workflow records the verified digest, release commit and PR revisions in the job summary.
+
+## Run the container in CI
+
+Use the Linux amd64 image from a [verified release](docs/marketplace-release.md#container-publication). Substitute the published digest before running this example. The scanner reads the checkout and exits with the same status as the local CLI.
+
+```sh
+docker run --rm --network none --read-only --tmpfs /tmp \
+  --user "$(id -u):$(id -g)" -v "$PWD:/workspace:ro" \
+  ghcr.io/lhajoosten/lint-gate@sha256:REPLACE_WITH_VERIFIED_DIGEST scan --format text
+```
+
+For pull requests, copy [the container workflow](examples/container.yml) into `.github/workflows/`, pin the image digest, and commit a policy on the base branch first. It runs `github-scan --comment` on a clean PR merge checkout using the trusted base policy. The built-in workflow token updates one **github-actions[bot]** comment with the outcome, counts, up to ten findings and a link to the run. No App installation or private key is needed. Serialize runs per PR as shown to avoid duplicate first comments.
+
+Forks scan without a token. Closed or outdated PRs and dirty checkouts receive no comment. A denied comment produces a warning and leaves the gate result intact. To run read-only, remove the write permission and token, and omit `--comment`. Use the [App publisher](docs/github-app-check.md) for a dedicated identity, inline review threads or cross-fork feedback. The image includes Git and the Rust scanner. Use the existing architecture-enabled workflow for the optional Node.js engine.
 
 ## Run locally
 
@@ -113,11 +140,11 @@ jobs:
 
 The reusable workflow has read-only repository access, checks out the candidate without persisting credentials, and uses the PR base policy. The first PR that adds the policy can bootstrap it without scanning against a missing base policy. A push or dispatch checks the selected revision. Disable **Source complexity** in Actions to pause this caller.
 
-The optional [compatibility channel](docs/compatibility-channel.md) describes the versioned-ref contract, rollout prerequisites, recorded runtime, promotion and rollback. Use a full commit SHA until that channel has been bootstrapped and verified.
+Use full commit SHAs for the scanner and optional App publisher. The [compatibility channel](docs/compatibility-channel.md) is inactive.
 
 To add an advisory check under your own GitHub App identity, see [GitHub App check setup](docs/github-app-check.md).
 
-To integrate the composite Action directly with an existing job, add it after checkout. Pin it to a reviewed full commit SHA. The analyzer uses no repository credentials or project build. The Action builds the pinned analyzer and grammars using Cargo.
+To integrate the composite Action directly with an existing job, add it after checkout. Pin it to a reviewed full commit SHA. The analyzer needs no project build. On Linux x86-64 with glibc 2.39 or newer the SHA-pinned Action and reusable workflows try the [verified release image](docs/marketplace-release.md#container-publication) first. They keep the locked Cargo build for unreleased pins and unsupported environments.
 
 ```yaml
 permissions:

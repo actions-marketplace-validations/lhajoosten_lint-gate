@@ -38,7 +38,7 @@ jobs:
       app-private-key: ${{ secrets.LINT_GATE_PRIVATE_KEY }}
 ```
 
-Set `LINT_GATE_APP_PUBLISH` to `false` or remove it to pause publication. Leave `LINT_GATE_APP_CONVERSATIONS` unset to keep the existing Checks-only advisory behavior. The pilot scanner is pinned to the reviewed #34 severity policy revision in both caller workflows; update both pins together when upgrading. For the pilot, require the native `complexity / complexity` analysis job in branch protection or a ruleset. The publisher does not alter repository protection settings.
+Set `LINT_GATE_APP_PUBLISH` to `false` or remove it to pause publication. Leave `LINT_GATE_APP_CONVERSATIONS` unset to keep the existing Checks-only advisory behavior. For the pilot, require the native `complexity / complexity` analysis job in branch protection or a ruleset. The publisher does not alter repository protection settings.
 
 ## Revision and failure behavior
 
@@ -58,7 +58,7 @@ The repository serializes writes by PR. Each App owns one advisory check keyed b
 
 Open the native scan linked from the App finding and confirm it completed on the current PR revision. If GitHub denies resolution of an obsolete thread, the publisher adds it to a manual-resolution section in the maintained PR summary and continues reconciling the other findings. Use the linked review comments to resolve those threads and rerun the publisher to refresh the summary. If a blocking finding moved, the summary keeps it visible until the old thread can be retired. A failed or incomplete scan cannot establish that the finding was fixed.
 
-By default, the conversation writer requests only Pull requests write. On PR #44 that token could post findings, but the review-thread operation returned 403. Retrying after a maintainer resolved the threads succeeded. Other GitHub App users have reported that requesting Contents write changes the outcome. That permission also grants access to modify repository content. [PR #44 publisher run](https://github.com/lhajoosten/lint-gate/actions/runs/46137956047/attempts/1) · [Upstream permission report](https://github.com/github/gh-aw/issues/35726)
+By default, the conversation writer requests only Pull requests write. On PR #44 that token could post findings, but the review-thread operation returned 403. Retrying after a maintainer resolved the threads succeeded. The [hosted rehearsal on PR #106](https://github.com/lhajoosten/lint-gate/pull/106) confirmed that a conversation token with Pull requests write and Contents write could resolve the App’s own obsolete thread. Contents write also grants access to modify repository content. [PR #44 publisher run](https://github.com/lhajoosten/lint-gate/actions/runs/46137956047/attempts/1) · [Upstream permission report](https://github.com/github/gh-aw/issues/35726)
 
 To opt in, the App owner must grant **Contents: Read and write** and the installation owner must accept the updated permissions for the selected repository. Then add `allow-contents-write-for-resolution: true` under `with` in the trusted publisher caller. Only the repository-scoped conversation token requests this additional permission. The advisory token requests Checks write, and the scan uses its existing read-only workflow permissions. Removing the input restores the narrow token on the next run. The installation owner can also revoke the wider grant.
 
@@ -66,7 +66,16 @@ With this opt-in, the writer attempts the resolution mutation for an obsolete Ap
 
 ## Verify the lint-gate pilot
 
-The pilot pins the reusable scanner to the same reviewed commit SHA in both caller workflows. Update the two pins together when upgrading the scanner. After the workflow is available on the default branch and the App is installed, verify the following on GitHub:
+Lint Gate uses the App-compatible workflows for its own CI. The scanner uploads the advisory report and also handles pushes and manual runs. The publisher independently verifies the scanner revision before writing any feedback. The [thin consumer](../examples/consumer) is for repositories that only need a PR scan and an optional workflow-token summary.
+
+To upgrade the pilot, select a [signed release](marketplace-release.md#container-publication) and update all three references in one PR. Keep the version comments alongside the full SHA.
+
+- In [the scanner caller](../.github/workflows/own-source-complexity.yml), update `complexity.uses`.
+- In [the App caller](../.github/workflows/own-app-check.yml), update `advisory.uses` and `advisory.with.scanner-workflow`. The latter must exactly match the scanner caller’s `uses` value.
+
+Check that the scan installs the expected GHCR digest and uploads the App report. The publisher uses the default branch’s trusted configuration and skips feedback on a migration PR when the scanner SHA differs. After merge, check a fresh PR for the advisory check, independent rescan and conversation update. Each installation should log the verified digest. An inaccessible image can trigger a source build. Invalid provenance stops installation.
+
+After the workflow is available on the default branch and the App is installed, verify the pilot on GitHub.
 
 - Open one branch PR and one fork PR. Confirm App attribution, check visibility, thread anchoring, and the link to the exact attempt. Compare the commit displayed by the check to the PR head and the synthetic merge SHA in the summary to the source run.
 - Rerun all jobs for one PR. Confirm the existing check updates to the new attempt without duplicating.
@@ -79,10 +88,10 @@ Use a disposable same-repository PR and an installation approved for the wider c
 
 1. Add one blocking finding. Record the App thread ID and the ID of its top-level summary. Create an unrelated human review thread and record its ID as a control.
 2. Push a revision that makes the scan incomplete. Confirm the publisher leaves both threads open and preserves the summary ID.
-3. Fix the source and verify a complete scan. Confirm the App writer logs its actor, `viewerCanResolve=true`, and successful resolution of the original App thread ID. Confirm GitHub shows that thread resolved and the human thread still open.
+3. Fix the source and verify a complete scan. Record the App writer’s actor and `viewerCanResolve` value. Look for `Review-thread resolve confirmed` with the original thread ID. Confirm GitHub attributes the resolution to the App and leaves the human thread open. In the [verified clean run](https://github.com/lhajoosten/lint-gate/actions/runs/50136873439/job/154599717380), the capability was `false` and GitHub accepted the mutation.
 4. Rerun the same clean scan. Confirm the thread IDs, resolution states, and summary ID stay the same.
 
-Keep the native check required during the rehearsal. If the writer reports capability denial or a forbidden resolution mutation, record that result and leave the App thread open for a reviewer. Restore the narrow token by removing the opt-in when the rehearsal is finished.
+Keep the native check required during the rehearsal. If the writer skips resolution or GitHub denies the mutation, record the affected thread and leave it open for a reviewer. If you enabled the wider token just for the rehearsal, remove the opt-in afterward.
 
 ## Upgrade and rollback
 

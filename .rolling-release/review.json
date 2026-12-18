@@ -1,51 +1,39 @@
 {
   "schema": 1,
-  "producer": "c596f6b0964957b0d01a9fd62cf9c3d1f802fba2",
+  "producer": "8fd6dd3415abab17e325693770e640edfa1b2268",
   "publishImage": false,
   "repository": "lhajoosten/lint-gate",
   "branch": "main",
-  "baseline": "c256846c48e2afee65cbd5478041bb8b6ab7e0bd",
-  "source": "dd5788abd46bc58b6d1ac2d43a4b5c6d67a57762",
-  "previousVersion": "0.5.0",
+  "baseline": "a6ed2e568f88827eabe591d5811a9e0c986880d2",
+  "source": "cec8078da41fe0e386cbadc0d6e6d759f35337a2",
+  "previousVersion": "0.6.0",
   "changes": [
     {
-      "number": 92,
-      "title": "chore(ci): inventory dependencies with Upkeep v0.8.0",
+      "number": 102,
+      "title": "feat(ci): run the signed release image in a reusable PR workflow",
       "author": "lhajoosten",
       "requiredAction": null
     },
     {
-      "number": 94,
-      "title": "ci(titles): require scoped pull request titles",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 95,
-      "title": "fix(ci): use renamed bot secrets",
-      "author": "lhajoosten",
-      "requiredAction": null
-    },
-    {
-      "number": 96,
-      "title": "ci(release): pin Rolling Release workflows to v0.12.1",
+      "number": 103,
+      "title": "chore(ci): pin Rolling Release workflows to v1.0.0",
       "author": "lhajoosten",
       "requiredAction": null
     }
   ],
-  "version": "0.5.1",
+  "version": "0.7.0",
   "files": [
     {
       "path": "CHANGELOG.md",
-      "sha256": "ced1b4a4e32141b4e7ec5f0a4822d34c9916e7303dc17f271f2a099a229d4d4c"
+      "sha256": "e2ae9c89b1f59731c29e6dd223a2cc89ad1527e0f83a925b350958e44b607f62"
     },
     {
       "path": "Cargo.lock",
-      "sha256": "15903ee38173e4fc0c748e4ec6ee41d2985a918629aec8d5bce1ff23c51a083e"
+      "sha256": "6d1635ec75284454db60a2da1108c321922ee735feeae2d96075b6f27b16f1eb"
     },
     {
       "path": "Cargo.toml",
-      "sha256": "d3d2690659e120b1099d5bdc5a6acffa5d6731aa48f1970c7176cb378d84296e"
+      "sha256": "309ec9abdd5552ed33adf73cbb41c504aa5d36fa535704f48a931039a3f251fb"
     }
   ]
 }
